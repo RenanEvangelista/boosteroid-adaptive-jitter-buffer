@@ -1,0 +1,9 @@
+LIBRARY user32.dll
+EXPORTS
+RegisterClassExA
+CreateWindowExA
+RegisterRawInputDevices
+GetMessageA
+DispatchMessageA
+DefWindowProcA
+GetRawInputData

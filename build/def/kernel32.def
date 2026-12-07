@@ -1,0 +1,27 @@
+LIBRARY kernel32.dll
+EXPORTS
+GetStdHandle
+WriteFile
+QueryPerformanceCounter
+QueryPerformanceFrequency
+CreateThread
+WaitForSingleObject
+Sleep
+InitializeSRWLock
+AcquireSRWLockExclusive
+ReleaseSRWLockExclusive
+CreateWaitableTimerExW
+SetWaitableTimer
+LoadLibraryA
+GetProcAddress
+GetLastError
+ExitProcess
+SetConsoleCtrlHandler
+SetPriorityClass
+GetCurrentProcess
+SetThreadPriority
+GetCurrentThread
+GetCommandLineA
+SwitchToThread
+SetConsoleTitleA
+GetModuleHandleA

@@ -1,0 +1,9 @@
+build/obj/
+*.obj
+*.lib
+*.csv
+*.etl
+*.pcapng
+BoosteroidPacer/WinDivert*
+BoosteroidPacer/ferramentas/PresentMon*
+BoosteroidPacer/ferramentas/edid/
