@@ -1,4 +1,4 @@
-# Boosteroid Pacer
+# Boosteroid Adaptive Jitter Buffer (Boosteroid Pacer)
 
 Ferramentas para deixar o **Boosteroid** (jogo na nuvem) **tão fluido quanto o GeForce Now** no Windows, e para **medir** se funcionou.
 
