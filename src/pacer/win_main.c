@@ -1,8 +1,8 @@
-/* pacer.exe - jitter buffer experimental para o stream de video do Boosteroid.
- * Intercepta os pacotes UDP de video com o WinDivert, segura cada frame alguns
- * milissegundos e entrega tudo ao app do Boosteroid num ritmo constante.
- * Sem CRT: compilado com clang (alvo windows-msvc) + lld-link.
- * Ctrl+C encerra e devolve o trafego ao normal. */
+/* pacer.exe - experimental jitter buffer for Boosteroid's video stream.
+ * Intercepts the video UDP packets with WinDivert, holds each frame for a few
+ * milliseconds and hands everything to the Boosteroid app at a steady cadence.
+ * No CRT: built with clang (windows-msvc target) + lld-link.
+ * Ctrl+C stops it and returns traffic to normal. */
 #include "pacer_core.h"
 
 typedef unsigned long long u64; typedef unsigned int u32; typedef unsigned char u8;
@@ -39,11 +39,11 @@ void *memset(void *d, int c, size_t_ n) { volatile u8 *p = (volatile u8*)d; whil
 void *memcpy(void *d, const void *s, size_t_ n) { volatile u8 *p = (volatile u8*)d; const volatile u8 *q = (const volatile u8*)s; while (n--) *p++ = *q++; return d; }
 static void cpy(void *d, const void *s, u32 n) { u64 *a = (u64*)d; const u64 *b = (const u64*)s; while (n >= 8) { *a++ = *b++; n -= 8; } u8 *c = (u8*)a; const u8 *e = (const u8*)b; while (n--) *c++ = *e++; }
 
-/* ---------- saida no console ---------- */
+/* ---------- console output ---------- */
 static char ob[1024]; static int ol;
 static void o_s(const char *s) { while (*s && ol < 1000) ob[ol++] = *s++; }
 static void o_i(i64 v) { char t[24]; int n = 0; if (v < 0) { o_s("-"); v = -v; } do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v); while (n) ob[ol++] = t[--n]; }
-static void o_ms(i64 us) { if (us < 0) { o_s("-"); us = -us; } o_i(us / 1000); o_s(","); i64 f = (us % 1000) / 10; if (f < 10) o_s("0"); o_i(f); }
+static void o_ms(i64 us) { if (us < 0) { o_s("-"); us = -us; } o_i(us / 1000); o_s("."); i64 f = (us % 1000) / 10; if (f < 10) o_s("0"); o_i(f); }
 static void o_flush(void) { u32 w; ob[ol++] = '\r'; ob[ol++] = '\n'; WriteFile(GetStdHandle((u32)-11), ob, ol, &w, 0); ol = 0; }
 static void say(const char *s) { o_s(s); o_flush(); }
 
@@ -64,12 +64,12 @@ static void *g_lock; static Core g_core; static i64 g_freq;
 static i64 qpc_us(i64 q) { return (q / g_freq) * 1000000 + ((q % g_freq) * 1000000) / g_freq; }
 static i64 now_us(void) { i64 q; QueryPerformanceCounter(&q); return qpc_us(q); }
 
-/* ---------- pool de pacotes retidos ---------- */
+/* ---------- held-packet storage ---------- */
 #define PKTMAX 1600
 typedef struct { u32 len; u8 addr[ADDRSZ]; u8 data[PKTMAX]; } Pkt;
 static Pkt pool[NPOOL];
 
-/* envia todos os pacotes retidos de um slot (chamar com lock) para o lote dado */
+/* send batches of packets (call with the lock held when draining slots) */
 typedef struct { u8 buf[BATCH * PKTMAX]; u8 addr[BATCH * ADDRSZ]; u32 len; u32 n; } Batch;
 static void batch_send(Batch *b) { if (b->n) { u32 sent; wdSendEx(g_h, b->buf, b->len, &sent, 0, b->addr, b->n * ADDRSZ, 0); } b->n = 0; b->len = 0; }
 static void batch_add(Batch *b, const u8 *data, u32 len, const u8 *addr) {
@@ -81,7 +81,7 @@ static int g_out[NPOOL];
 static void emit(int n, Batch *b) { for (int k = 0; k < n; k++) { int i = g_out[k]; batch_add(b, pool[i].data, pool[i].len, pool[i].addr); core_free(&g_core, i); } }
 static void slot_drain(int s, Batch *b) { for (;;) { int n = core_drain_slot(&g_core, s, g_out, NPOOL); emit(n, b); if (g_core.fr[s].head < 0 || n == 0) break; } }
 
-/* ---------- identificacao do fluxo de video ---------- */
+/* ---------- video flow detection ---------- */
 typedef struct { u8 ip[16]; u16 sp, dp; u8 v6; int cnt; } Flow;
 static Flow cand[16]; static int ncand; static i64 win_start;
 static Flow vid; static int locked; static i64 vid_last;
@@ -129,8 +129,8 @@ static u32 __stdcall recv_thread(void *arg) {
                         int b = -1; for (int i = 0; i < ncand; i++) if (b < 0 || cand[i].cnt > cand[b].cnt) b = i;
                         if (b >= 0 && cand[b].cnt >= 1500) {
                             vid = cand[b]; locked = 1; vid_last = t;
-                            o_s("Stream de video encontrado: "); if (!v6) { for (int i = 0; i < 4; i++) { o_i(vid.ip[i]); if (i < 3) o_s("."); } } else o_s("(IPv6)");
-                            o_s(" porta "); o_i(vid.sp); o_s(" -> "); o_i(vid.dp); o_s(". Aquecendo ~2 s..."); o_flush();
+                            o_s("Video stream found: "); if (!v6) { for (int i = 0; i < 4; i++) { o_i(vid.ip[i]); if (i < 3) o_s("."); } } else o_s("(IPv6)");
+                            o_s(" port "); o_i(vid.sp); o_s(" -> "); o_i(vid.dp); o_s(". Warming up ~2 s..."); o_flush();
                         }
                         ncand = 0; win_start = t;
                     }
@@ -145,12 +145,12 @@ static u32 __stdcall recv_thread(void *arg) {
                         if (s >= 0) {
                             int i = core_hold(&g_core, s, t);
                             if (i >= 0) { pool[i].len = len; cpy(pool[i].addr, ad, ADDRSZ); cpy(pool[i].data, p, len); handled = 1; }
-                            else { /* pool cheio: libera o frame inteiro agora */ slot_drain(s, &rb_pass); }
+                            else { /* pool full: release the whole frame now */ slot_drain(s, &rb_pass); }
                         }
                         ReleaseSRWLockExclusive(&g_lock);
                     }
                 }
-                if (locked && t - vid_last > 3000000) { locked = 0; say("Stream de video parou. Procurando de novo..."); }
+                if (locked && t - vid_last > 3000000) { locked = 0; say("Video stream stopped. Searching again..."); }
             }
             if (!handled) batch_add(&rb_pass, p, len, ad);
         }
@@ -159,7 +159,7 @@ static u32 __stdcall recv_thread(void *arg) {
     return 0;
 }
 
-/* ---------- espera de alta precisao ---------- */
+/* ---------- high-precision wait ---------- */
 static void *g_timer;
 static void wait_us(i64 us) {
     if (us <= 0) return;
@@ -178,7 +178,7 @@ static u32 __stdcall send_thread(void *arg) {
         ReleaseSRWLockExclusive(&g_lock);
         batch_send(&sb);
         i64 dt = wake - now_us();
-        if (dt > 500) { i64 w = dt - 300; if (w > 300) w = 300; wait_us(w); }   /* acorda no maximo a cada 0,3 ms */
+        if (dt > 500) { i64 w = dt - 300; if (w > 300) w = 300; wait_us(w); }   /* wake at least every 0.3 ms */
         else { i64 until = now_us() + (dt < 100 ? dt : 100); while (now_us() < until) SwitchToThread(); }
     }
     return 0;
@@ -190,48 +190,50 @@ static int parse_num(const char *s, i64 *v) { i64 x = 0; int n = 0; while (*s >=
 static int starts(const char *s, const char *p) { while (*p) if (*s++ != *p++) return 0; return 1; }
 
 void mainCRTStartup(void) {
-    SetConsoleTitleA("Boosteroid Pacer (Ctrl+C para sair)");
-    say("=== Boosteroid Pacer - jitter buffer experimental ===");
+    SetConsoleTitleA("Boosteroid Pacer (Ctrl+C to exit)");
+    say("=== Boosteroid Pacer - experimental jitter buffer ===");
     i64 margin = 300, fixed = -1; int measure = 0;
     char *cl = GetCommandLineA();
     if (*cl == '"') { cl++; while (*cl && *cl != '"') cl++; if (*cl) cl++; } else { while (*cl && *cl != ' ') cl++; }
     while (*cl) {
         while (*cl == ' ') cl++;
-        if (starts(cl, "medir")) measure = 1;
+        if (starts(cl, "measure") || starts(cl, "medir")) measure = 1;
+        else if (starts(cl, "fixed=")) parse_num(cl + 6, &fixed);
         else if (starts(cl, "fixo=")) parse_num(cl + 5, &fixed);
+        else if (starts(cl, "margin=")) parse_num(cl + 7, &margin);
         else if (starts(cl, "margem=")) parse_num(cl + 7, &margin);
         while (*cl && *cl != ' ') cl++;
     }
-    if (measure) say("Modo MEDIR: nao segura nada, so mostra a irregularidade de chegada.");
-    else if (fixed >= 0) { o_s("Atraso FIXO de "); o_ms(fixed); o_s(" ms."); o_flush(); }
-    else { o_s("Atraso ADAPTATIVO (margem "); o_ms(margin); o_s(" ms)."); o_flush(); }
+    if (measure) say("MEASURE mode: holds nothing, only shows arrival irregularity.");
+    else if (fixed >= 0) { o_s("FIXED delay of "); o_ms(fixed); o_s(" ms."); o_flush(); }
+    else { o_s("ADAPTIVE delay (margin "); o_ms(margin); o_s(" ms)."); o_flush(); }
 
     void *dll = LoadLibraryA("WinDivert.dll");
-    if (!dll) { say("ERRO: WinDivert.dll nao encontrado. Coloque WinDivert.dll e WinDivert64.sys na mesma pasta do pacer.exe."); Sleep(15000); ExitProcess(1); }
+    if (!dll) { say("ERROR: WinDivert.dll not found. Put WinDivert.dll and WinDivert64.sys in the same folder as pacer.exe."); Sleep(15000); ExitProcess(1); }
     wdOpen = (PFOpen)GetProcAddress(dll, "WinDivertOpen"); wdRecvEx = (PFRecvEx)GetProcAddress(dll, "WinDivertRecvEx");
     wdSendEx = (PFSendEx)GetProcAddress(dll, "WinDivertSendEx"); wdClose = (PFClose)GetProcAddress(dll, "WinDivertClose");
     wdSetParam = (PFSetParam)GetProcAddress(dll, "WinDivertSetParam"); wdShutdown = (PFShutdown)GetProcAddress(dll, "WinDivertShutdown");
-    if (!wdOpen || !wdRecvEx || !wdSendEx || !wdClose) { say("ERRO: versao do WinDivert incompativel. Use a 2.2.x."); Sleep(15000); ExitProcess(1); }
+    if (!wdOpen || !wdRecvEx || !wdSendEx || !wdClose) { say("ERROR: incompatible WinDivert version. Use 2.2.x."); Sleep(15000); ExitProcess(1); }
 
     QueryPerformanceFrequency(&g_freq);
     InitializeSRWLock(&g_lock);
     core_init(&g_core, margin, fixed, measure);
     g_timer = CreateWaitableTimerExW(0, 0, 0x2 /*HIGH_RESOLUTION*/, 0x1F0003);
-    if (!g_timer) { timeBeginPeriod(1); say("Aviso: timer de alta resolucao indisponivel; precisao menor."); }
+    if (!g_timer) { timeBeginPeriod(1); say("Warning: high-resolution timer unavailable; lower precision."); }
     SetPriorityClass(GetCurrentProcess(), 0x80 /*HIGH*/);
 
     g_h = wdOpen("inbound and !loopback and udp and udp.PayloadLength >= 12", 0, 0, 0);
     if (g_h == (void*)(i64)-1 || !g_h) {
-        u32 e = GetLastError(); o_s("ERRO ao abrir o WinDivert (codigo "); o_i(e); o_s(")."); o_flush();
-        if (e == 5) say("Rode como ADMINISTRADOR (botao direito > Executar como administrador).");
-        else if (e == 2) say("WinDivert64.sys nao encontrado na pasta do pacer.exe.");
-        else if (e == 577 || e == 1275) say("O Windows bloqueou o driver (assinatura/antivirus). Veja se o antivirus colocou o WinDivert64.sys em quarentena.");
+        u32 e = GetLastError(); o_s("ERROR opening WinDivert (code "); o_i(e); o_s(")."); o_flush();
+        if (e == 5) say("Run as ADMINISTRATOR (right click > Run as administrator).");
+        else if (e == 2) say("WinDivert64.sys not found in pacer.exe's folder.");
+        else if (e == 577 || e == 1275) say("Windows blocked the driver (signature/antivirus). Check whether your antivirus quarantined WinDivert64.sys.");
         Sleep(20000); ExitProcess(1);
     }
     if (wdSetParam) { wdSetParam(g_h, 0, 16384); wdSetParam(g_h, 1, 2000); wdSetParam(g_h, 2, 33554432); }
     SetConsoleCtrlHandler(on_ctrl, 1);
-    say("Rodando. Abra (ou continue) o jogo no Boosteroid. Ctrl+C para sair.");
-    say("Procurando o stream de video...");
+    say("Running. Open (or keep playing) your game on Boosteroid. Ctrl+C to exit.");
+    say("Searching for the video stream...");
     win_start = now_us();
     void *t1 = CreateThread(0, 0, recv_thread, 0, 0, 0);
     void *t2 = CreateThread(0, 0, send_thread, 0, 0, 0);
@@ -247,17 +249,17 @@ void mainCRTStartup(void) {
         g_core.st_frames = g_core.st_held = g_core.st_late = 0; g_core.st_jit_sum = 0; g_core.st_jit_n = 0; g_core.st_jit_max = 0;
         ReleaseSRWLockExclusive(&g_lock);
         if (!locked || fr == 0) continue;
-        if (!valid || warm < 240) { say("Aquecendo..."); continue; }
-        o_s("fps servidor "); o_i((i64)(1e8 / P) / 100); o_s(","); { i64 c = (i64)(1e8 / P) % 100; if (c < 10) o_s("0"); o_i(c); }
-        o_s(" | variacao de chegada "); o_ms(phi - plo); o_s(" ms");
+        if (!valid || warm < 240) { say("Warming up..."); continue; }
+        o_s("server fps "); o_i((i64)(1e8 / P) / 100); o_s("."); { i64 c = (i64)(1e8 / P) % 100; if (c < 10) o_s("0"); o_i(c); }
+        o_s(" | arrival spread "); o_ms(phi - plo); o_s(" ms");
         if (!measure) {
-            o_s(" | buffer "); o_ms(D); o_s(" ms | no ritmo ");
-            i64 ok = held - late; if (ok < 0) ok = 0; o_i(fr ? (ok * 1000 / fr) / 10 : 0); o_s(","); o_i(fr ? (ok * 1000 / fr) % 10 : 0); o_s("%");
-            o_s(" | atrasados "); o_i(late);
+            o_s(" | buffer "); o_ms(D); o_s(" ms | on time ");
+            i64 ok = held - late; if (ok < 0) ok = 0; o_i(fr ? (ok * 1000 / fr) / 10 : 0); o_s("."); o_i(fr ? (ok * 1000 / fr) % 10 : 0); o_s("%");
+            o_s(" | late "); o_i(late);
         }
         o_flush();
     }
-    say("Encerrando: liberando frames retidos e devolvendo o trafego ao normal...");
+    say("Exiting: releasing held frames and returning traffic to normal...");
     WaitForSingleObject(t2, 1000);
     AcquireSRWLockExclusive(&g_lock);
     g_core.measure_only = 1;
@@ -267,6 +269,6 @@ void mainCRTStartup(void) {
     if (wdShutdown) wdShutdown(g_h, 3);
     WaitForSingleObject(t1, 1000);
     wdClose(g_h);
-    say("Pronto. Trafego normal.");
+    say("Done. Traffic is back to normal.");
     ExitProcess(0);
 }

@@ -1,5 +1,5 @@
-/* mouse_hz.exe - mede a taxa de atualizacao (polling rate) do mouse via Raw Input.
- * Mexa o mouse em circulos rapidos; a cada segundo mostra quantos relatorios chegaram. */
+/* mouse_hz.exe - measures the mouse polling rate using Raw Input.
+ * Move the mouse in fast circles; every second it prints how many reports arrived. */
 typedef unsigned int u32; typedef long long i64; typedef unsigned long long u64; typedef unsigned short u16;
 #define IMP __declspec(dllimport)
 typedef struct { u32 cbSize, style; i64 (__stdcall *proc)(void*, u32, u64, i64); int cbClsExtra, cbWndExtra; void *hInst, *hIcon, *hCursor, *hbr; const char *menu, *cls; void *hIconSm; } WNDCLASSEXA;
@@ -38,7 +38,7 @@ static i64 __stdcall wndproc(void *h, u32 m, u64 w, i64 l) {
             i64 hz = cnt * 1000000 / (t - t0);
             if (cnt > 20) {
                 if (hz > best) best = hz;
-                o_s("relatorios/s: "); o_i(hz); o_s("   | maior medido: "); o_i(best); o_s(" Hz"); o_flush();
+                o_s("reports/s: "); o_i(hz); o_s("   | highest: "); o_i(best); o_s(" Hz"); o_flush();
             }
             cnt = 0; t0 = t;
         }
@@ -48,16 +48,16 @@ static i64 __stdcall wndproc(void *h, u32 m, u64 w, i64 l) {
 }
 
 void mainCRTStartup(void) {
-    SetConsoleTitleA("Medidor de Hz do mouse");
+    SetConsoleTitleA("Mouse polling rate meter");
     QueryPerformanceFrequency(&freq); t0 = now_us();
-    o_s("=== Medidor de taxa do mouse ==="); o_flush();
-    o_s("Mexa o mouse em circulos RAPIDOS por uns 5 segundos."); o_flush();
-    o_s("O 'maior medido' indica a taxa do mouse (125, 500, 1000...). Feche a janela para sair."); o_flush();
+    o_s("=== Mouse polling rate meter ==="); o_flush();
+    o_s("Move the mouse in FAST circles for about 5 seconds."); o_flush();
+    o_s("'highest' is your mouse polling rate (125, 500, 1000...). Close the window to exit."); o_flush();
     WNDCLASSEXA wc = {0}; wc.cbSize = sizeof(wc); wc.proc = wndproc; wc.hInst = GetModuleHandleA(0); wc.cls = "MouseHzWnd";
     RegisterClassExA(&wc);
     void *hwnd = CreateWindowExA(0, "MouseHzWnd", "", 0, 0, 0, 0, 0, (void*)(i64)-3 /*HWND_MESSAGE*/, 0, wc.hInst, 0);
     RAWINPUTDEVICE rid = { 0x01, 0x02, 0x00000100 /*RIDEV_INPUTSINK*/, hwnd };
-    if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) { o_s("Erro ao registrar o mouse."); o_flush(); ExitProcess(1); }
+    if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) { o_s("Failed to register the mouse."); o_flush(); ExitProcess(1); }
     MSG msg; while (GetMessageA(&msg, 0, 0, 0) > 0) DispatchMessageA(&msg);
     ExitProcess(0);
 }

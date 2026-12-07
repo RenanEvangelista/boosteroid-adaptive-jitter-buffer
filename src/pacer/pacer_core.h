@@ -1,8 +1,8 @@
-/* pacer_core.h - logica portavel do jitter buffer (sem dependencias de SO).
- * Tempo sempre em microssegundos (i64).
- * Cabecalho de video do Boosteroid observado (little-endian):
- *   [0..1] seq de pacote  [2..3] id do frame  [4..5] indice no frame
- *   [6..7] pacotes de dados  [8..9] pacotes totais (dados+FEC)  [10..11] tamanho util
+/* pacer_core.h - portable jitter-buffer logic (no OS dependencies).
+ * All times are in microseconds (i64).
+ * Observed Boosteroid video packet header (little-endian):
+ *   [0..1] packet seq  [2..3] frame id  [4..5] index within frame
+ *   [6..7] data packets  [8..9] total packets (data+FEC)  [10..11] payload size
  */
 #ifndef PACER_CORE_H
 #define PACER_CORE_H
@@ -10,58 +10,58 @@
 typedef long long i64;
 typedef unsigned short u16;
 
-#define NSLOT   4096           /* frames rastreados (potencia de 2) */
-#define EST_N   1200           /* frames usados no ajuste do ritmo (~10 s) */
-#define RES_N   480            /* frames usados no calculo do atraso (~4 s) */
+#define NSLOT   4096           /* tracked frames (power of 2) */
+#define EST_N   1200           /* frames used to fit the cadence (~10 s) */
+#define RES_N   480            /* frames used to compute the delay (~4 s) */
 #define MAXPEND 128
-#define NPOOL   8192           /* pacotes retidos ao mesmo tempo */
+#define NPOOL   8192           /* packets held at the same time */
 
 enum { ST_EMPTY = 0, ST_HELD = 1, ST_DONE = 2 };
 
 typedef struct {
-    i64 fid;        /* id desembrulhado */
-    i64 release;    /* horario de liberacao (us) */
-    i64 maxres;     /* maior atraso de pacote em relacao ao grid */
+    i64 fid;        /* unwrapped id */
+    i64 release;    /* release time (us) */
+    i64 maxres;     /* largest packet lateness vs. the grid */
     int state;
-    int timed;      /* 1 se foi liberado pelo relogio do buffer */
-    int late;       /* 1 se chegou pacote depois da liberacao */
+    int timed;      /* 1 if released by the buffer clock */
+    int late;       /* 1 if the frame was not decodable at release time */
     int finalized;
-    int head, tail; /* lista de pacotes retidos (gerida pela camada de SO) */
+    int head, tail; /* list of held packets */
     int held;
-    unsigned long long bits[16]; /* indices ja recebidos (ate 1024) */
+    unsigned long long bits[16]; /* indices already received (up to 1024) */
     int have, nd, decodable;
-    i64 dec_res;    /* quando ficou montavel, em relacao ao grid */
-    i64 t_first;    /* chegada do primeiro pacote */
-    i64 shift;      /* deslocamento aplicado a cada pacote (us) */
-    int sched;      /* 1 = shift definido; pacotes saem em t_chegada + shift */
+    i64 dec_res;    /* when it became decodable, relative to the grid */
+    i64 t_first;    /* arrival of the first packet */
+    i64 shift;      /* shift applied to every packet (us) */
+    int sched;      /* 1 = shift set; packets leave at t_arrival + shift */
 } Frame;
 
 typedef struct {
     /* config */
-    i64 margin;        /* folga somada ao percentil (us) */
-    i64 fixed_delay;   /* >=0 usa atraso fixo; <0 adaptativo */
-    int measure_only;  /* 1 = nunca retem, so mede */
-    int pct;           /* percentil de chegada coberto (ex. 98) */
+    i64 margin;        /* slack added to the percentile (us) */
+    i64 fixed_delay;   /* >=0 fixed delay; <0 adaptive */
+    int measure_only;  /* 1 = never hold, only measure */
+    int pct;           /* arrival percentile covered (e.g. 98) */
 
-    /* estado */
+    /* state */
     Frame fr[NSLOT];
     i64 U; int haveU;
     i64 last_t;
-    /* estimador */
+    /* estimator */
     i64 ef[EST_N], et[EST_N]; int ecnt, epos, since_fit;
     int valid; i64 fref, tref; double xm, ym, P;
-    /* atrasos */
+    /* delays */
     i64 res[RES_N]; int rcnt, rpos, since_d;
     i64 D;
     int warm;
-    /* pendentes */
+    /* pending frames */
     i64 pend[MAXPEND]; int npend;
-    /* pool de pacotes retidos (dados ficam na camada de SO, mesmo indice) */
+    /* held-packet pool (payload lives in the OS layer, same index) */
     int pnext[NPOOL]; i64 pt[NPOOL]; int pfree;
-    /* estatisticas (acumuladas, zeradas por quem le) */
+    /* statistics (accumulated, reset by the reader) */
     long st_frames, st_held, st_late, st_pass, st_resets;
     i64 st_jit_sum; long st_jit_n; i64 st_jit_max;
-    i64 p_lo, p_hi; /* percentis 2 e 98 da chegada (ultima janela) */
+    i64 p_lo, p_hi; /* arrival percentiles 2 and 98 (last window) */
 } Core;
 
 static i64 core_abs(i64 x) { return x < 0 ? -x : x; }
@@ -84,7 +84,7 @@ static void core_init(Core *c, i64 margin, i64 fixed_delay, int measure_only) {
 
 static void core_fit(Core *c) {
     int n = c->ecnt; if (n < 120) return;
-    /* referencia = ultimo ponto inserido */
+    /* reference = last inserted point */
     int li = (c->epos + EST_N - 1) % EST_N;
     i64 fref = c->ef[li], tref = c->et[li];
     double sx = 0, sy = 0;
@@ -102,7 +102,7 @@ static i64 core_expected(Core *c, i64 f) {
     return c->tref + (i64)(c->ym + c->P * (x - c->xm));
 }
 
-/* quickselect do k-esimo menor */
+/* quickselect of the k-th smallest */
 static i64 core_kth(i64 *a, int n, int k) {
     int lo = 0, hi = n - 1;
     while (lo < hi) {
@@ -124,8 +124,8 @@ static void core_update_D(Core *c) {
     i64 target = p + c->margin;
     if (target < 300) target = 300;
     if (target > 12000) target = 12000;
-    if (target > c->D) c->D = target;                 /* sobe na hora */
-    else { i64 dn = c->D - target; if (dn > 100) dn = 100; c->D -= dn; } /* desce devagar */
+    if (target > c->D) c->D = target;                 /* rise immediately */
+    else { i64 dn = c->D - target; if (dn > 100) dn = 100; c->D -= dn; } /* decrease slowly */
 }
 
 static void core_finalize(Core *c, Frame *f) {
@@ -145,15 +145,15 @@ static void core_pend_remove(Core *c, i64 fid) {
     for (int i = 0; i < c->npend; i++) if (c->pend[i] == fid) { c->pend[i] = c->pend[--c->npend]; return; }
 }
 
-/* Chamado para cada pacote de video. Retorna indice do slot se o pacote deve
- * ser RETIDO (a camada de SO o anexa a lista do frame), ou -1 para ENVIAR JA. */
+/* Called for every video packet. Returns the slot index if the packet must be
+ * HELD (the OS layer appends it to the frame's list), or -1 to SEND NOW. */
 static int core_packet(Core *c, i64 now, u16 fid16, int idx, int nd, int *need_flush_slot) {
     *need_flush_slot = -1;
     int need_reset = 0; i64 fu = 0; short d = 0;
     if (c->haveU && now - c->last_t > 1000000) need_reset = 1;
     if (c->haveU) { d = (short)(u16)(fid16 - (u16)(c->U & 0xffff)); if (d > 2000 || d < -2000) need_reset = 1; }
     if (need_reset) {
-        /* antes de zerar, a camada de SO precisa descarregar o que esta retido */
+        /* before resetting, the OS layer must flush what is held */
         if (c->npend > 0) { *need_flush_slot = (int)(c->pend[0] & (NSLOT - 1)); return -1; }
         core_reset(c);
     }
@@ -168,22 +168,22 @@ static int core_packet(Core *c, i64 now, u16 fid16, int idx, int nd, int *need_f
     Frame *f = &c->fr[s];
     if (f->fid != fu) {
         if (f->fid >= 0 && f->state == ST_HELD) {
-            /* slot reciclado com pacotes retidos: pedir descarga imediata */
+            /* recycled slot still holding packets: ask for an immediate flush */
             *need_flush_slot = s;
             return -1;
         }
         if (f->fid >= 0) core_finalize(c, f);
-        if (fu < c->U - 64) { c->st_pass++; return -1; } /* muito velho */
+        if (fu < c->U - 64) { c->st_pass++; return -1; } /* too old */
         f->fid = fu; f->state = ST_EMPTY; f->timed = 0; f->late = 0; f->finalized = 0;
         f->maxres = -2000000000LL; f->held = 0; f->head = f->tail = -1; f->release = 0;
         for (int k = 0; k < 16; k++) f->bits[k] = 0;
         f->have = 0; f->nd = nd; f->decodable = 0; f->dec_res = -2000000000LL;
         f->t_first = now; f->shift = 0; f->sched = 0;
-        /* estimador usa o primeiro pacote de cada frame */
+        /* the estimator uses the first packet of each frame */
         c->ef[c->epos] = fu; c->et[c->epos] = now; c->epos = (c->epos + 1) % EST_N; if (c->ecnt < EST_N) c->ecnt++;
         if (++c->since_fit >= 30) { c->since_fit = 0; core_fit(c); }
         c->warm++;
-        /* finaliza frames antigos */
+        /* finalize old frames */
         Frame *o = &c->fr[(int)((fu - 6) & (NSLOT - 1))];
         if (o->fid == fu - 6 && o->state != ST_HELD) core_finalize(c, o);
     }
@@ -196,13 +196,13 @@ static int core_packet(Core *c, i64 now, u16 fid16, int idx, int nd, int *need_f
         }
         if (!f->decodable && f->nd > 0 && f->have >= f->nd) {
             f->decodable = 1; if (c->valid) f->dec_res = r;
-            /* frame retido ficou montavel: desloca todos os pacotes por igual,
-             * mantendo o espacamento original, para que fique pronto no horario R */
+            /* a held frame became decodable: shift all its packets by the same amount,
+             * keeping the original spacing, so it becomes decodable exactly at time R */
             if (f->state == ST_HELD && !f->sched) { i64 sh = f->release - now; f->shift = sh > 0 ? sh : 0; f->sched = 1; if (sh <= 0) f->late = 1; }
         }
     }
     if (f->state == ST_DONE) { c->st_pass++; return -1; }
-    if (f->state == ST_HELD) return s;              /* frame ja retido: junta */
+    if (f->state == ST_HELD) return s;              /* frame already held: append */
     if (c->measure_only || !c->valid || c->warm < 240 || c->npend >= MAXPEND) { f->state = ST_DONE; c->st_pass++; return -1; }
     i64 R = core_expected(c, fu) + c->D;
     if (now >= R - 50) { f->state = ST_DONE; c->st_pass++; return -1; }
@@ -211,7 +211,7 @@ static int core_packet(Core *c, i64 now, u16 fid16, int idx, int nd, int *need_f
     return s;
 }
 
-/* proximo frame a liberar: retorna slot ou -1; *when = horario */
+/* next frame to release: returns slot or -1; *when = time */
 static int core_next(Core *c, i64 *when) {
     int best = -1; i64 bt = 0, bf = 0;
     for (int i = 0; i < c->npend; i++) {
@@ -221,15 +221,15 @@ static int core_next(Core *c, i64 *when) {
     *when = bt; return best;
 }
 
-/* frame retido chegou ao horario R sem ficar montavel: solta o que tem,
- * mantendo o espacamento original a partir de agora */
+/* a held frame reached time R without becoming decodable: release what it has,
+ * keeping the original spacing starting now */
 static void core_sched_late(Core *c, int s, i64 now) {
     Frame *f = &c->fr[s]; (void)c;
     if (f->sched) return;
     f->shift = now - f->t_first; if (f->shift < 0) f->shift = 0; f->sched = 1; f->late = 1;
 }
 
-/* marca o slot como liberado (a camada de SO envia a lista de pacotes) */
+/* mark the slot as released */
 static void core_released(Core *c, int s) {
     Frame *f = &c->fr[s];
     core_pend_remove(c, f->fid);
@@ -238,10 +238,10 @@ static void core_released(Core *c, int s) {
 
 #endif
 
-/* ---------- fila de pacotes retidos ---------- */
+/* ---------- held-packet queue ---------- */
 #ifndef PACER_CORE_SCHED
 #define PACER_CORE_SCHED
-/* guarda um pacote (chegada t) no frame do slot s; retorna indice ou -1 se cheio */
+/* store a packet (arrival t) in slot s's frame; returns index or -1 if full */
 static int core_hold(Core *c, int s, i64 t) {
     int i = c->pfree; if (i < 0) return -1;
     c->pfree = c->pnext[i]; c->pnext[i] = -1; c->pt[i] = t;
@@ -252,7 +252,7 @@ static int core_hold(Core *c, int s, i64 t) {
 }
 static void core_free(Core *c, int i) { c->pnext[i] = c->pfree; c->pfree = i; }
 
-/* retira todos os pacotes de um slot (para descarga imediata) */
+/* take all packets out of a slot (immediate flush) */
 static int core_drain_slot(Core *c, int s, int *out, int max) {
     Frame *f = &c->fr[s]; int n = 0, i = f->head;
     while (i >= 0 && n < max) { int nx = c->pnext[i]; out[n++] = i; i = nx; }
@@ -260,8 +260,8 @@ static int core_drain_slot(Core *c, int s, int *out, int max) {
     return n;
 }
 
-/* envia o que ja venceu. Preenche out[] com indices de pacotes, na ordem.
- * *wake = proximo horario em que algo vence. Chamar com o lock. */
+/* emit what is due. Fills out[] with packet indices, in order.
+ * *wake = next time something becomes due. Call with the lock held. */
 static int core_step(Core *c, i64 now, int *out, int max, i64 *wake) {
     int n = 0; i64 w = now + 2000;
     i64 order[MAXPEND]; int no = c->npend;
@@ -283,7 +283,7 @@ static int core_step(Core *c, i64 now, int *out, int max, i64 *wake) {
             out[n++] = i;
         }
         if (f->head < 0) core_released(c, s);
-        else break; /* preserva a ordem entre frames */
+        else break; /* preserve ordering between frames */
         if (compressed > 4 || n >= max) break;
     }
     *wake = w; return n;

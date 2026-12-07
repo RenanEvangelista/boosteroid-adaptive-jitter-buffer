@@ -5,5 +5,5 @@ build/obj/
 *.etl
 *.pcapng
 BoosteroidPacer/WinDivert*
-BoosteroidPacer/ferramentas/PresentMon*
-BoosteroidPacer/ferramentas/edid/
+BoosteroidPacer/tools/PresentMon*
+BoosteroidPacer/tools/edid/
